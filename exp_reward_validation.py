@@ -28,7 +28,7 @@ parser.add_argument("--rotation_aug", action="store_true", help="Whether to eval
 parser.add_argument("--gradient", action="store_true", help="Whether to evaluate gradient-based uncertainty reward")
 args = parser.parse_args()
 
-DATA_PATH = "/issac-sim/dataset/reward_validation/NYUv2"
+DATA_PATH = "/issac-sim/dataset/reward_validation/NYUv2-flipped"
 ISO_LIST = [400, 600, 800, 1000, 1600]
 SHUTTER_TIME_LIST = [0.002, 0.004, 0.008, 0.016, 0.032]
 BATCH_SIZE = 5
@@ -220,7 +220,7 @@ if __name__ == "__main__":
                 
                 result_info = compute_ause(
                     pred_depth=pred_depth,
-                    gt_depth=gt_depth,
+                    gt_depth=1. / gt_depth,
                     uncertainty=uncertainty,
                     mask=None,
                     error_type="absrel",

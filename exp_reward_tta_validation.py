@@ -7,7 +7,7 @@ import torch
 from PIL import Image
 from transformers import pipeline
 from datasets import load_dataset
-
+from eval_utils.ause import compute_ause
 from eval_utils.motion_blur import motion_blur_score
 import depth_pro
 from image_utils.depth_pro_image import process_rgb_pil
@@ -348,7 +348,7 @@ def compute_reward_info(
         transforms=transforms,
         prediction_mode=args.prediction_mode,
     )
-    _, uncertainty = compute_tta_uncertainty(
+    variance_map, uncertainty = compute_tta_uncertainty(
         inverse_depths=inverse_depths,
         reduction=args.uncertainty_reduction,
     )
@@ -363,7 +363,7 @@ def compute_reward_info(
         "depth_reward": float(confidence),
         "uncertainty": float(uncertainty),
     }
-    return pred_depth, reward_info
+    return pred_depth, reward_info, variance_map
 
 
 def main() -> None:
@@ -405,7 +405,7 @@ def main() -> None:
             for b in range(BATCH_SIZE):
                 gt_depth = gt_depths[b]
                 rgb = np.array(rgbs[b])
-                pred_depth, reward_info = compute_reward_info(
+                pred_depth, reward_info, variance_map = compute_reward_info(
                     rgb=rgb,
                     inverse_depths=inverse_depth_groups[b],
                     transforms=tta_transforms,
@@ -421,6 +421,11 @@ def main() -> None:
                 metrics = {**metric_info, **reward_info}
                 metrics_list.append(metrics)
                 write_sample_reward_result(DATA_PATH, step, metrics, args.log_suffix)
+                index = i * BATCH_SIZE + b
+                np.save(os.path.join(DATA_PATH, "pred_depth", f"pred_depth_{index:03d}.npy"), pred_depth)
+                np.save(os.path.join(DATA_PATH, "variance_map", f"variance_map_{index:03d}.npy"), variance_map)
+                np.save(os.path.join(DATA_PATH, "rgb", f"rgb_{index:03d}.npy"), rgb)
+                np.save(os.path.join(DATA_PATH, "gt_depth", f"gt_depth_{index:03d}.npy"), gt_depth)                
     
     elif args.model.startswith("depth-anything"):
         depth_pipe = pipeline(
@@ -428,6 +433,16 @@ def main() -> None:
             model=args.model,
             device=resolve_pipeline_device(args.device),
         )
+        if not os.path.exists(os.path.join(DATA_PATH, "pred_depth")):
+            os.makedirs(os.path.join(DATA_PATH, "pred_depth"))
+        if not os.path.exists(os.path.join(DATA_PATH, "variance_map")):
+            os.makedirs(os.path.join(DATA_PATH, "variance_map"))        
+        if not os.path.exists(os.path.join(DATA_PATH, "rgb")):
+            os.makedirs(os.path.join(DATA_PATH, "rgb"))
+        if not os.path.exists(os.path.join(DATA_PATH, "gt_depth")):
+            os.makedirs(os.path.join(DATA_PATH, "gt_depth"))
+        ause_list = []
+        
         for i in range(NUM_NYU_SAMPLES):
             rgbs = []
             gt_depths = []
@@ -450,12 +465,22 @@ def main() -> None:
             for b in range(BATCH_SIZE):
                 gt_depth = gt_depths[b]
                 rgb = np.array(rgbs[b])
-                pred_depth, reward_info = compute_reward_info(
+                pred_depth, reward_info, variance_map = compute_reward_info(
                     rgb=rgb,
                     inverse_depths=inverse_depth_groups[b],
                     transforms=tta_transforms,
                     args=args,
                 )
+                
+                result_info = compute_ause(
+                    pred_depth=pred_depth,
+                    gt_depth=1.0 / gt_depth,
+                    uncertainty=variance_map,
+                    mask=None,
+                    error_type="absrel",
+                    num_steps=100,
+                )
+                ause_list.append(result_info["ause"])
                 
                 step = i * BATCH_SIZE + b
                 metric_info = evaluate_l3_depth(
@@ -465,9 +490,19 @@ def main() -> None:
                     steps=step,
                     save_files=False,
                 )
-                metrics = {**metric_info, **reward_info}
+                metrics = { **metric_info, **reward_info, "ause": float(result_info["ause"]) }
+                print(f"[Uncertainty] Step {step:03d} | AUSE: {result_info['ause']:.6f} | Reward: {reward_info['reward']:.6f}")
                 metrics_list.append(metrics)
                 write_sample_reward_result(DATA_PATH, step, metrics, args.log_suffix)
-
+                index = i * BATCH_SIZE + b
+                np.save(os.path.join(DATA_PATH, "pred_depth", f"pred_depth_{index:03d}.npy"), pred_depth)
+                np.save(os.path.join(DATA_PATH, "variance_map", f"variance_map_{index:03d}.npy"), variance_map)
+                np.save(os.path.join(DATA_PATH, "rgb", f"rgb_{index:03d}.npy"), rgb)
+                np.save(os.path.join(DATA_PATH, "gt_depth", f"gt_depth_{index:03d}.npy"), gt_depth)                
+            avg_metrics = get_eval_averages(metrics_list)
+            print(f"[Average Metrics for batch {i:03d}] " + dict_to_str(avg_metrics))
+        
+        print(f"Overall AUSE across all samples: {np.mean(ause_list):.6f}")
+        
 if __name__ == "__main__":
     main()
